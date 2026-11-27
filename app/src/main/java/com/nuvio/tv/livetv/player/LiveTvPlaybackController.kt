@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -14,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
 import com.nuvio.tv.livetv.model.LiveChannel
 import com.nuvio.stalker.StalkerStreamRef
 import com.nuvio.tv.livetv.stalker.StalkerGateway
@@ -84,6 +86,13 @@ class LiveTvPlaybackController @Inject constructor(
 
     private var _player: ExoPlayer? = null
     val player: ExoPlayer? get() = _player
+
+    /**
+     * Tells Android which channel is playing (name, logo), like Nuvio's own player does for
+     * films and series. Google TV passes it on to Google Home / Cast, so phones, Home Assistant
+     * and other media controls can show what's on. Lives and dies with [_player].
+     */
+    private var mediaSession: MediaSession? = null
 
     private val _state = MutableStateFlow(LivePlaybackState())
     val state: StateFlow<LivePlaybackState> = _state.asStateFlow()
@@ -732,6 +741,8 @@ class LiveTvPlaybackController @Inject constructor(
                 MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f)
                     .setTargetOffsetMs(offsetMs).build()
             )
+            // Paused / rewound live TV still shows which channel it is.
+            .apply { nowPlayingMetadata()?.let(::setMediaMetadata) }
             .build()
         // Closed captions are inside the recorded video too: look for them as for the live stream
         // (without this, full screen with Rewind Anytime lost the captions).
@@ -854,7 +865,7 @@ class LiveTvPlaybackController @Inject constructor(
         releaseJob?.cancel()
         attachCount++
         if (!watchingFullscreen) { watchingFullscreen = true; watchFullscreen() }
-        return _player ?: buildPlayer().also { _player = it; adaptiveBuffer.attach(it) }
+        return _player ?: buildPlayer().also { _player = it; adaptiveBuffer.attach(it); installMediaSession(it) }
     }
 
     /** Releases the player shortly after the last screen detaches (lets route changes hand it over). */
@@ -2548,7 +2559,43 @@ class LiveTvPlaybackController @Inject constructor(
                     channel.sourceId != com.nuvio.tv.livetv.sports.SportsVideos.SOURCE_ID &&
                         channel.sourceId != com.nuvio.tv.livetv.sports.SportsAddonSource.SOURCE_ID
                 } == true,
+            mediaMetadata = nowPlayingMetadata(),
         ).build(url, headers, isLive)
+    }
+
+    // ---------------------------------------------------------------- now playing (MediaSession)
+
+    /** The current channel as "now playing": its name as the title, its group below, its logo. */
+    private fun nowPlayingMetadata(): MediaMetadata? {
+        val channel = currentChannel ?: return null
+        val logo = channel.logo?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+        return MediaMetadata.Builder()
+            .setTitle(channel.name)
+            .setDisplayTitle(channel.name)
+            .setStation(channel.name)
+            .setArtist(channel.group.takeIf { it.isNotBlank() })
+            .setArtworkUri(logo)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_TV_CHANNEL)
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .build()
+    }
+
+    private fun installMediaSession(player: ExoPlayer) {
+        releaseMediaSession()
+        if (!player.canAdvertiseSession()) return
+        mediaSession = runCatching {
+            MediaSession.Builder(context, com.nuvio.tv.ui.screens.player.SafeMediaSessionPlayer(player))
+                // Nuvio's own player has the default session; ids must differ within the app.
+                .setId("nuvio-livetv")
+                .build()
+        }.onFailure { Log.w(TAG, "Live TV MediaSession not created", it) }.getOrNull()
+    }
+
+    private fun releaseMediaSession() {
+        runCatching { mediaSession?.release() }
+        mediaSession = null
     }
 
     private fun isAdaptiveRemoteLiveSource(): Boolean {
@@ -2598,6 +2645,7 @@ class LiveTvPlaybackController @Inject constructor(
         reconnectJob?.cancel()
         stallJob?.cancel()
         stallJob = null
+        releaseMediaSession()
         _player?.removeListener(listener)
         _player?.release()
         _player = null

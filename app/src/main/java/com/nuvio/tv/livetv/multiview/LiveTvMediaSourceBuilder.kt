@@ -32,6 +32,11 @@ internal class LiveTvMediaSourceBuilder(
     private val stalkerPolicy: StalkerMediaPolicy? = null,
     /** Explicit channel intent: the shared Live TV player also opens finite Sports replays. */
     private val continuousTs: Boolean = false,
+    /**
+     * "Now playing" details (channel name, logo) carried on the media item, so the player's
+     * MediaSession can show them to Android, Google Home / Cast and other media controls.
+     */
+    private val mediaMetadata: androidx.media3.common.MediaMetadata? = null,
 ) {
     private fun captionExtractor(factory: DefaultHlsExtractorFactory): HlsExtractorFactory =
         if (observeCaptions) LiveCaptions.Hls(factory) else factory
@@ -226,6 +231,7 @@ internal class LiveTvMediaSourceBuilder(
                     .build()
             )
         }
+        mediaMetadata?.let(builder::setMediaMetadata)
         return builder.build()
     }
 
