@@ -1,0 +1,47 @@
+# Personal test build of the Live TV MediaSession change (not part of the PR).
+# Same signing key as the official fork builds and version code 108302 (= installed
+# 1.2.0-beta.4.2), so it installs over the official app without losing settings, and the
+# official APK can be put back the same way. No app keys (TMDB, Trakt, sync, Sports).
+name: Test build (Live TV MediaSession)
+on:
+  push:
+    branches: ["test-build/**"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: vpn-android/native/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: App keys (none, public defaults only)
+        run: |
+          echo "INTRODB_API_URL=https://api.introdb.app/" > local.properties
+          cp local.properties local.dev.properties
+      - name: Signing (public fork key, as in release-to-users.yml)
+        run: |
+          cp keystore/livetv-fork.jks "$RUNNER_TEMP/key.jks"
+          {
+            echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/key.jks"
+            echo "NUVIO_RELEASE_KEY_ALIAS=livetv"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=livetvfork"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=livetvfork"
+          } >> "$GITHUB_ENV"
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleFullRelease --stacktrace \
+            -PlivetvBuildNumber=2 -PlivetvVersionName=1.2.0-beta.4.2-mediasession
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuvio-livetv-mediasession-apk
+          path: app/build/outputs/apk/full/release/*.apk
+          retention-days: 14
